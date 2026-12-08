@@ -6,7 +6,7 @@
  preserveAspectRatio="xMidYMid meet">
 
 <g transform="translate(0.000000,480.000000) scale(0.100000,-0.100000)"
-fill="#000000" stroke="none">
+fill="#000000" stroke="#ffffff" stroke-width="160" stroke-linejoin="round" paint-order="stroke">
 <path d="M2386 3308 c-14 -42 -43 -296 -66 -578 -6 -74 -12 -154 -14 -176 l-3
 -42 45 -6 c62 -8 140 -8 145 2 8 13 -47 626 -66 736 -11 64 -31 95 -41 64z"/>
 <path d="M2171 2421 c-33 -9 -51 -38 -31 -51 18 -12 499 -13 517 -2 25 16 3

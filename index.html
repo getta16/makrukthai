@@ -244,6 +244,16 @@ button.streak:hover{color:#fff}
 .sq.last::before,.sq.sel::before,.sq.chk::before{content:"";position:absolute;inset:0}
 .sq.last::before{background:var(--last)}
 .sq.sel::before{background:var(--sel)}
+.sq.pre::before{content:"";position:absolute;inset:0;background:rgba(150,30,90,.5)}
+.clock.low{color:var(--bad)}
+.clock.low.on{animation:lowpulse 1s ease-in-out infinite}
+@keyframes lowpulse{50%{background:#9e231b}}
+.vsp .rt{font-size:13px;color:var(--text2);font-variant-numeric:tabular-nums}
+.rt b,.rd{font-weight:800} .rt b.up,.rd.up{color:#7fb34a} .rt b.down,.rd.down{color:var(--bad)}
+.endnote{margin:4px 0 10px;text-align:center;font-size:13px;color:var(--text2);min-height:1em}
+.endnote:empty{display:none}
+.hrating{margin-left:auto;padding:4px 10px;border-radius:4px;background:var(--panel2);font-weight:800;font-variant-numeric:tabular-nums}
+.hrating+.streak{margin-left:12px}
 .sq.chk::before{background:radial-gradient(circle,var(--check) 0%,rgba(232,30,30,.35) 55%,transparent 75%)}
 .sq.over::after{content:"";position:absolute;inset:0;box-shadow:inset 0 0 0 .55cqw rgba(255,255,255,.75)}
 .sq .co{position:absolute;font-size:2.3cqw;font-weight:700;pointer-events:none;line-height:1}
@@ -360,6 +370,10 @@ button.streak:hover{color:#fff}
 .theme.on{border-color:var(--acc)}
 .mini{display:grid;grid-template-columns:1fr 1fr;width:52px;height:52px;border-radius:3px;overflow:hidden}
 .mini i:nth-child(1),.mini i:nth-child(4){background:var(--l)} .mini i:nth-child(2),.mini i:nth-child(3){background:var(--d)}
+.mini i{position:relative} .mini .pimg{position:absolute;inset:6%;width:88%;height:88%}
+#psets{grid-template-columns:repeat(2,1fr)}
+#psets .mini{width:136px;height:34px}
+#psets .mini i:nth-child(odd){background:var(--l)} #psets .mini i:nth-child(even){background:var(--d)}
 .tg{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-bottom:1px solid var(--line);cursor:pointer;font-size:14px}
 .tg input{display:none}
 .tg i{position:relative;width:42px;height:24px;border-radius:12px;background:#58554f;transition:background .15s;flex-shrink:0}
@@ -477,7 +491,8 @@ button.streak:hover{color:#fff}
   <div class="card-h"><h2 id="endTitle"></h2><p id="endText"></p></div>
   <div class="card-b">
     <div class="vs" id="endVs"></div>
-    <div class="stack"><button class="cta" id="endAgain">แข่งอีกครั้ง</button><button class="btn2" id="endNew">เกมใหม่</button></div>
+    <p class="endnote" id="endNote"></p>
+    <div class="stack"><button class="cta" id="endAgain">แข่งอีกครั้ง</button><button class="btn2" id="endDecline" hidden>ปฏิเสธ</button><button class="btn2" id="endFind" hidden>หาคู่แข่งใหม่</button><button class="btn2" id="endNew">เกมใหม่</button></div>
   </div>
 </div></div>
 
@@ -494,6 +509,8 @@ button.streak:hover{color:#fff}
     <input class="txt" id="nameIn" maxlength="20" placeholder="ผู้เล่น">
     <div class="label">สีกระดาน</div>
     <div class="themes" id="themes"></div>
+    <div class="label">ตัวหมาก</div>
+    <div class="themes" id="psets"></div>
     <div id="toggles"></div>
   </div>
 </div></div>
@@ -565,7 +582,10 @@ button.streak:hover{color:#fff}
 const FILES='abcdefgh';
 const START='rnsmksnr/8/pppppppp/8/8/PPPPPPPP/8/RNSKMSNR';
 const PIECE_FILE={K:"khun",M:"met",S:"khon",N:"ma",R:"ruea",P:"bia"};
-const pieceSVG=(t,col,pr)=>`<img class="pimg ${col==="b"?"b":"w"}" src="pieces/${pr&&t==="M"?"biangai":PIECE_FILE[t]}_${col==="b"?"black":"white"}.svg" alt="" draggable="false">`;
+// piece styles: folder per set, same file names in each
+const PIECE_SETS={classic:{name:'คลาสสิก',dir:'pieces/'},minimal:{name:'มินิมอล',dir:'pieces/minimal/'}};
+const pieceDir=()=>{let k;try{k=PREF.pieces}catch(e){}return (PIECE_SETS[k]||PIECE_SETS.classic).dir;};
+const pieceSVG=(t,col,pr)=>`<img class="pimg ${col==="b"?"b":"w"}" src="${pieceDir()}${pr&&t==="M"?"biangai":PIECE_FILE[t]}_${col==="b"?"black":"white"}.svg" alt="" draggable="false">`;
 const THAI={K:'ขุน',M:'เม็ด',S:'โคน',N:'ม้า',R:'เรือ',P:'เบี้ย'};
 const VAL={P:100,M:200,S:250,N:300,R:500,K:0};
 const KD=[[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
@@ -837,6 +857,7 @@ function doMove(m,animate=true){
   if(TAB==='new')setTab('game');
   render();
   maybeBot();
+  if(S.mode==='bot'&&S.turn===S.human)setTimeout(runPremove,60);
 }
 
 function checkEnd(){
@@ -870,10 +891,28 @@ function endGame(winner,reason,fromServer=false){
   $('endCard').className='card end'+(win?' win':'');
   $('endTitle').textContent=title;
   $('endText').textContent=reason;
-  $('endVs').innerHTML=['w','b'].map(c=>`<div class="vsp${winner===c?' won':''}"><div class="avatar ${c}">${pieceSVG('K',c)}</div><span>${playerName(c)}</span></div>`).join('<span class="vsx">vs</span>');
+  renderEnd();
   if(!S.review)saveRecord();
   sound('end');
   setTimeout(()=>{if(S.over)openModal('endModal');},450);
+}
+
+// players, ratings and the buttons of the result card
+function renderEnd(){
+  if(!S||!S.over)return;
+  const winner=S.over.winner,d=S.deltas,online=S.mode==='online'&&!S.review;
+  $('endVs').innerHTML=['w','b'].map(c=>{
+    const r=online&&S.ratings&&S.ratings[c]!=null?S.ratings[c]:null,dv=d&&d[c]!=null?d[c]:null;
+    const rt=r==null?'':`<small class="rt">${dv!=null?r+dv:r}${dv!=null?` <b class="${dv>0?'up':dv<0?'down':''}">${dv>0?'+':''}${dv}</b>`:''}</small>`;
+    return `<div class="vsp${winner===c?' won':''}"><div class="avatar ${c}">${pieceSVG('K',c)}</div><span>${esc(playerName(c))}</span>${rt}</div>`;
+  }).join('<span class="vsx">vs</span>');
+  const btn=$('endAgain'),mine=online&&S.rematch===S.human,theirs=online&&S.rematch&&S.rematch!==S.human;
+  btn.textContent=!online?'แข่งอีกครั้ง':theirs?'ตอบรับ เล่นอีกตา':mine?'รอคู่แข่งตอบรับ…':'ขอเล่นอีกตา';
+  btn.disabled=!!mine;
+  $('endDecline').hidden=!theirs;
+  $('endFind').hidden=!online;
+  $('endNote').textContent=theirs?'คู่แข่งขอเล่นอีกตา เกมใหม่จะสลับสีกัน'
+    :mine?'ส่งคำขอแล้ว เกมใหม่จะเริ่มทันทีเมื่อคู่แข่งตอบรับ':'';
 }
 
 function maybeBot(){
@@ -895,7 +934,7 @@ function undo(){
     Object.assign(S,{board:h.board,turn:h.turn,last:h.last,clock:h.clock,count:h.count});
     S.moves.pop();S.line.pop();
   }
-  S.over=null;S.selected=null;S.view=null;S.anim=null;
+  S.over=null;S.selected=null;S.view=null;S.anim=null;S.premove=null;
   render();
   maybeBot();
 }
@@ -968,6 +1007,7 @@ function renderBoard(){
     const s=displayToSq(i),r=s>>3,c=s&7,p=P.board[s];
     const cls=['sq',(r+c)%2?'d':'l'];
     if(P.last&&(P.last.from===s||P.last.to===s))cls.push('last');
+    if(live&&S.premove&&(S.premove.from===s||S.premove.to===s))cls.push('pre');
     if(live&&S.selected===s)cls.push('sel');
     if(s===chk)cls.push('chk');
     h+=`<div class="${cls.join(' ')}" data-sq="${s}">`;
@@ -1010,12 +1050,14 @@ function fmt(t){
   return t<20?`${m}:${s.toFixed(1).padStart(4,'0')}`:`${m}:${String(Math.floor(s)).padStart(2,'0')}`;
 }
 function playerHTML(col){
-  const sub=S.mode==='bot'&&col!==S.human?`<span class="sub">(${LEVELS[S.level]})</span>`:'';
+  const r=S.mode==='online'&&S.ratings?S.ratings[col]:null;
+  const sub=S.mode==='bot'&&col!==S.human?`<span class="sub">(${LEVELS[S.level]})</span>`
+    :r!=null?`<span class="sub">(${r})</span>`:'';
   const think=S.thinking&&S.turn===col?'<span class="think"><i></i><i></i><i></i></span>':'';
   const cnt=S.count&&S.count.side===col?`<span class="cnt">${COUNT_NAME[S.count.type]} ${S.count.n}/${S.count.limit}</span>`:'';
   const diff=Math.round((material(col)-material(opp(col)))/100);
   return `<div class="avatar ${col}">${pieceSVG('K',col)}</div>
-    <div class="pinfo"><div class="pname">${playerName(col)}${sub}${think}${cnt}</div>
+    <div class="pinfo"><div class="pname">${esc(playerName(col))}${sub}${think}${cnt}</div>
     <div class="caps">${capturedBy(col)}${diff>0?`<b>+${diff}</b>`:''}</div></div>
     <div class="clock" id="clk-${col}">${icon('clock')}<span></span></div>`;
 }
@@ -1025,11 +1067,18 @@ function renderPlayers(){
   $('pTop').innerHTML=playerHTML(opp(bottom));
   updateClocks();
 }
+// low-time warning: 10% of the starting time, at least 10 s and at most 30 s
+const lowTime=()=>Math.min(30,Math.max(10,S.time*.1));
 function updateClocks(){
   for(const c of ['w','b']){
     const el=$('clk-'+c);if(!el)continue;
-    el.className='clock'+(S.time?'':' hidden')+(!S.over&&S.turn===c?' on':'')+(S.time&&S.clock[c]<20?' low':'');
+    const low=S.time&&S.clock[c]<lowTime();
+    el.className='clock'+(S.time?'':' hidden')+(!S.over&&S.turn===c?' on':'')+(low?' low':'');
     el.lastChild.textContent=fmt(S.clock[c]);
+    // one beep when your own clock first drops into the warning zone
+    const mine=S.mode==='pvp'||c===S.human;
+    S.lowWarned=S.lowWarned||{};
+    if(low&&mine&&!S.over&&!S.review&&S.started&&S.turn===c&&!S.lowWarned[c]){S.lowWarned[c]=true;sound('low');}
   }
 }
 
@@ -1104,6 +1153,11 @@ function renderSetup(){
 
 function renderPrefs(){
   $('themes').innerHTML=Object.entries(THEMES).map(([k,v])=>`<button class="theme${PREF.theme===k?' on':''}" data-theme="${k}"><span class="mini" style="--l:${v.l};--d:${v.d}"><i></i><i></i><i></i><i></i></span>${v.name}</button>`).join('');
+  const sq=THEMES[PREF.theme]||THEMES.red;
+  $('psets').innerHTML=Object.entries(PIECE_SETS).map(([k,v])=>{
+    const im=(f)=>`<img class="pimg" src="${v.dir}${f}.svg" alt="">`;
+    return `<button class="theme${(PREF.pieces||'classic')===k?' on':''}" data-pset="${k}"><span class="mini" style="--l:${sq.l};--d:${sq.d};grid-template-columns:repeat(4,1fr);grid-template-rows:1fr"><i>${im('khun_white')}</i><i>${im('ma_white')}</i><i>${im('ma_black')}</i><i>${im('bia_black')}</i></span>${v.name}</button>`;
+  }).join('');
   $('toggles').innerHTML=[
     ['coords','แสดงพิกัดบนกระดาน'],['hints','แสดงจุดช่องที่เดินได้'],['anim','ภาพเคลื่อนไหวตอนเดินหมาก'],['sound','เสียง']
   ].map(([k,t])=>`<label class="tg"><span>${t}</span><input type="checkbox" data-pref="${k}"${PREF[k]?' checked':''}><i></i></label>`).join('');
@@ -1123,18 +1177,47 @@ function tryMove(from,to,animate){
   return false;
 }
 
+// ---------- premove: queue one move while the opponent is thinking ----------
+const canPremove=()=>S&&!S.over&&!S.review&&S.view==null&&(S.mode==='bot'||S.mode==='online')&&S.turn!==S.human;
+function setPremove(from,to){
+  const p=S.board[to];
+  if(from===to||(p&&p.c===S.human))return false;
+  S.premove={from,to};S.selected=null;renderBoard();
+  return true;
+}
+function clearPremove(){
+  if(!S||(S.premove==null&&S.selected==null))return;
+  S.premove=null;S.selected=null;renderBoard();
+}
+// played as soon as it is our turn; dropped silently if it is no longer legal
+function runPremove(){
+  if(!S||!S.premove||!humanTurn())return;
+  const {from,to}=S.premove;S.premove=null;
+  if(!tryMove(from,to,true))renderBoard();
+}
+
 boardEl.addEventListener('pointerdown',e=>{
+  if(e.button===2)return;
   if(S.view!=null){setView(S.moves.length);return;}
   const sqEl=e.target.closest('.sq');
-  if(!sqEl||!humanTurn())return;
+  if(!sqEl)return;
   const s=+sqEl.dataset.sq,p=S.board[s];
-  if(S.selected!=null&&S.selected!==s&&tryMove(S.selected,s,true))return;
-  if(p&&p.c===S.turn){
-    S.selected=s;renderBoard();startDrag(e,s);
-  }else{
-    S.selected=null;renderBoard();
+  if(humanTurn()){
+    if(S.selected!=null&&S.selected!==s&&tryMove(S.selected,s,true))return;
+    if(p&&p.c===S.turn){
+      S.selected=s;renderBoard();startDrag(e,s);
+    }else{
+      S.selected=null;renderBoard();
+    }
+  }else if(canPremove()){
+    if(S.selected!=null&&S.selected!==s&&setPremove(S.selected,s))return;
+    if(p&&p.c===S.human){
+      S.premove=null;S.selected=s;renderBoard();startDrag(e,s);
+    }else clearPremove();
   }
 });
+// right click cancels a premove
+boardEl.addEventListener('contextmenu',e=>{e.preventDefault();clearPremove();});
 
 function startDrag(e,from){
   const src=boardEl.querySelector(`.sq[data-sq="${from}"] .pc`);
@@ -1160,7 +1243,9 @@ function startDrag(e,from){
     ghost.remove();overEl?.classList.remove('over');
     const target=document.elementFromPoint(ev.clientX,ev.clientY)?.closest('.sq');
     const to=target?+target.dataset.sq:-1;
-    if(moved&&to!==from&&to>=0&&tryMove(from,to,false))return;
+    if(moved&&to!==from&&to>=0){
+      if(humanTurn()?tryMove(from,to,false):canPremove()&&setPremove(from,to))return;
+    }
     src.classList.remove('dragging');
   };
   document.addEventListener('pointermove',move);
@@ -1173,6 +1258,16 @@ function sound(kind){
   if(!PREF.sound)return;
   try{
     actx=actx||new (window.AudioContext||window.webkitAudioContext)();
+    if(kind==='low'||kind==='notify'){   // two short beeps
+      const f=kind==='low'?880:660;
+      for(const at of [0,.18]){
+        const o=actx.createOscillator(),g=actx.createGain(),t=actx.currentTime+at;
+        o.type='square';o.frequency.setValueAtTime(f,t);
+        g.gain.setValueAtTime(.08,t);g.gain.exponentialRampToValueAtTime(.001,t+.12);
+        o.connect(g).connect(actx.destination);o.start(t);o.stop(t+.13);
+      }
+      return;
+    }
     const o=actx.createOscillator(),g=actx.createGain(),t=actx.currentTime;
     const f={move:420,cap:260,check:640,end:330}[kind];
     o.type=kind==='end'?'triangle':'sine';
@@ -1206,7 +1301,7 @@ const toRow=r=>({user_id:USER.id,client_id:Number(r.id),played_at:new Date(r.t).
   level:r.level??null,human:r.human??null,tc:r.tc,winner:r.winner??null,reason:String(r.reason||'').slice(0,80),
   line:r.line||[],clock:r.clock||null});
 const fromRow=x=>({id:x.client_id??x.id,t:Date.parse(x.played_at),mode:x.mode,level:x.level,human:x.human,tc:x.tc,
-  winner:x.winner,reason:x.reason,line:x.line||[],clock:x.clock,opp:x.opponent_name});
+  winner:x.winner,reason:x.reason,line:x.line||[],clock:x.clock,opp:x.opponent_name,delta:x.rating_delta});
 // move this browser's guest games into the account, then load the account's history
 async function syncRecords(){
   if(!sb||!USER)return;
@@ -1283,7 +1378,7 @@ function renderHome(){
   let streak;
   if(!signedIn)streak=`<button class="streak zero" data-auth="login">${icon('fire')}เข้าสู่ระบบเพื่อนับวันเล่นต่อเนื่อง</button>`;
   else if(!PROFILE)streak='';
-  else streak=`<button class="streak" id="hStreak" title="ดูบัญชี">${icon('fire')}${PROFILE.streak} วันติดต่อกัน</button>`;
+  else streak=`<span class="hrating" title="เรตติ้งเกมออนไลน์">${PROFILE.rating??1200}</span><button class="streak" id="hStreak" title="ดูบัญชี">${icon('fire')}${PROFILE.streak} วันติดต่อกัน</button>`;
   $('hhead').innerHTML=avatarHTML()+`<span class="hname">${esc(myName())}</span>`+streak;
 
   const quick=['180+0','600+0','60+0'];
@@ -1315,7 +1410,7 @@ function renderHome(){
     ?`<table class="hist"><thead><tr><th>คู่แข่ง</th><th>ผล</th><th class="hide-s">ตาเดิน</th><th class="hide-s">เวลา</th><th>วันที่</th></tr></thead><tbody>`
       +list.slice(0,12).map(r=>{const o=outcome(r);return `<tr data-rec="${r.id}" tabindex="0">
         <td><span class="who"><span class="avatar ${oppColor(r)}">${pieceSVG('K',oppColor(r))}</span>${oppLabel(r)}</span></td>
-        <td><span class="res ${o.cls}">${o.txt}</span></td>
+        <td><span class="res ${o.cls}">${o.txt}</span>${r.delta!=null?` <small class="rd ${r.delta>0?'up':r.delta<0?'down':''}">${r.delta>0?'+':''}${r.delta}</small>`:''}</td>
         <td class="hide-s dim">${Math.ceil(r.line.length/2)}</td>
         <td class="hide-s dim">${tcLabel(r.tc)}</td>
         <td class="dim">${new Date(r.t).toLocaleDateString('th-TH',{day:'numeric',month:'short'})}</td></tr>`;}).join('')
@@ -1433,7 +1528,7 @@ function openMe(){
   if(!USER)return;
   const p=PROFILE||{streak:0,best_streak:0};
   $('meHead').innerHTML=avatarHTML()+`<b>${esc(myName())}</b><small>${esc(USER.email||'')}</small>`;
-  $('meStats').innerHTML=`<div class="mestat hot"><b>${p.streak}</b>วันติดต่อกัน</div><div class="mestat"><b>${p.best_streak}</b>สูงสุด</div>`;
+  $('meStats').innerHTML=`<div class="mestat"><b>${p.rating??1200}</b>เรตติ้ง</div><div class="mestat hot"><b>${p.streak}</b>วันติดต่อกัน</div><div class="mestat"><b>${p.best_streak}</b>สูงสุด</div>`;
   openModal('meModal');
 }
 
@@ -1518,7 +1613,8 @@ function startOnlineGame(row){
   S={board:parseBoard(START),turn:'w',history:[],moves:[],last:null,selected:null,
     mode:'online',level:0,human:me,flipped:me==='b',time:t,inc,clock:{w:t,b:t},
     started:false,over:null,thinking:false,count:null,view:null,anim:null,
-    line:[],gid:row.id,review:false,online:row.id,opp:me==='w'?row.black_name:row.white_name,drawOffer:null};
+    line:[],gid:row.id,review:false,online:row.id,opp:me==='w'?row.black_name:row.white_name,drawOffer:null,
+    ratings:{w:row.white_rating,b:row.black_rating},deltas:null,rematch:null};
   closeModal('endModal');
   route('play');setTab('game');
   applyOnlineRow(row,true);
@@ -1544,6 +1640,7 @@ function applyOnlineRow(row,quiet=false){
   S.started=S.line.length>0;
   S.opp=S.human==='w'?row.black_name:row.white_name;
   S.drawOffer=row.draw_offer;
+  S.ratings={w:row.white_rating,b:row.black_rating};
   S.clock={w:Number(row.clock_w),b:Number(row.clock_b)};
   if(row.status==='active'&&S.started&&row.turn_started_at){
     const gone=Math.max(0,(Date.now()-Date.parse(row.turn_started_at))/1000);
@@ -1557,11 +1654,35 @@ function applyOnlineRow(row,quiet=false){
   if(row.status==='finished'){
     if(!S.over)endGame(row.winner,row.reason,true);
     else S.over={winner:row.winner,reason:row.reason};   // the server's result is final
-    if(ON&&!ON.done){ON.done=true;setTimeout(syncRecords,1500);setTimeout(stopOnline,3000);}
+    S.deltas=row.white_delta!=null||row.black_delta!=null?{w:row.white_delta,b:row.black_delta}:null;
+    const prev=S.rematch;
+    S.rematch=row.rematch_offer;
+    renderEnd();
+    if(ON&&!ON.done){
+      ON.done=true;
+      setTimeout(()=>{syncRecords();loadProfile();},1500);
+      // keep listening a while for a rematch request, then stop
+      const id=ON.id;setTimeout(()=>{if(ON&&ON.id===id)stopOnline();},10*60e3);
+    }
+    if(row.rematch_id){followRematch(row.rematch_id);return;}
+    if(S.rematch&&S.rematch!==S.human&&prev!==S.rematch){
+      sound('notify');toast('คู่แข่งขอเล่นอีกตา');
+      if(!$('endModal').classList.contains('open'))openModal('endModal');
+    }else if(prev===S.human&&!S.rematch)toast('คู่แข่งปฏิเสธการเล่นอีกตา');
   }else if(row.status==='active'&&lastM&&!S.over){
     checkEnd();   // checkmate etc. — reported by endGame
   }
   render();
+  if(lastM&&!quiet)setTimeout(runPremove,60);
+}
+// both players agreed to a rematch: move over to the new game
+async function followRematch(id){
+  if((S&&S.online===id)||!ON||ON.following)return;
+  ON.following=true;
+  const {data,error}=await sb.from('online_games').select('*').eq('id',id).maybeSingle();
+  if(error||!data){toast('เปิดเกมใหม่ไม่สำเร็จ');return;}
+  closeModal('endModal');
+  watchOnline(data);
 }
 function onlineRpc(fn,args){
   if(!ON)return Promise.resolve();
@@ -1658,10 +1779,15 @@ document.querySelectorAll('td[data-p]').forEach(td=>td.innerHTML=pieceSVG(td.dat
 
 $('askOk').onclick=()=>{closeModal('askModal');const f=askFn;askFn=null;f&&f();};
 $('startBtn').onclick=()=>CFG.mode==='online'?startOnline():newGame();
+const findNewOpponent=()=>{closeModal('endModal');CFG.mode='online';CFG.omode='quick';CFG.tc=`${S.time}+${S.inc}`;renderSetup();startOnline();};
 $('endAgain').onclick=()=>{
-  if(S.mode==='online'){closeModal('endModal');CFG.mode='online';CFG.omode='quick';CFG.tc=`${S.time}+${S.inc}`;renderSetup();startOnline();}
-  else newGame();
+  if(S.mode!=='online'){newGame();return;}
+  if(!ON||ON.id!==S.online){findNewOpponent();return;}   // stopped listening long ago
+  $('endAgain').disabled=true;   // re-enabled by renderEnd() when the server answers
+  onlineRpc('offer_rematch',{p_id:S.online}).then(renderEnd);
 };
+$('endDecline').onclick=()=>{if(ON)onlineRpc('decline_rematch',{p_id:S.online});};
+$('endFind').onclick=findNewOpponent;
 $('joinBtn').onclick=()=>joinRoom($('joinCode').value);
 $('joinCode').addEventListener('keydown',e=>{if(e.key==='Enter')joinRoom(e.target.value);});
 $('cancelWait').onclick=async()=>{
@@ -1728,6 +1854,17 @@ $('pane-new').addEventListener('click',e=>{
 $('themes').addEventListener('click',e=>{
   const b=e.target.closest('[data-theme]');if(!b)return;
   PREF.theme=b.dataset.theme;applyPrefs();renderPrefs();
+});
+$('psets').addEventListener('click',e=>{
+  const b=e.target.closest('[data-pset]');if(!b)return;
+  PREF.pieces=b.dataset.pset;applyPrefs();renderPrefs();
+  // swap every piece already on screen (board, history, avatars, rules)
+  const dir=pieceDir();
+  document.querySelectorAll('img.pimg').forEach(i=>{
+    if(i.closest('#psets'))return;
+    const s=i.getAttribute('src');
+    if(s&&s.startsWith('pieces/'))i.setAttribute('src',dir+s.split('/').pop());
+  });
 });
 $('toggles').addEventListener('change',e=>{
   const k=e.target.dataset.pref;if(!k)return;

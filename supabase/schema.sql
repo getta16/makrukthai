@@ -115,6 +115,12 @@ create table if not exists public.games (
 );
 create index if not exists games_user_played on public.games (user_id, played_at desc);
 
+-- rating (Elo) for online games; changed only by the server when an online game ends
+alter table public.profiles add column if not exists rating      int not null default 1200;
+alter table public.profiles add column if not exists rated_games int not null default 0;
+alter table public.games    add column if not exists rating_after int;
+alter table public.games    add column if not exists rating_delta int;
+
 alter table public.games enable row level security;
 
 drop policy if exists "games: read own" on public.games;
@@ -163,6 +169,13 @@ create table if not exists public.online_games (
 );
 create index if not exists online_games_waiting on public.online_games (status, is_private, base_sec, inc_sec, created_at);
 
+alter table public.online_games add column if not exists white_rating  int;   -- ratings when the game started
+alter table public.online_games add column if not exists black_rating  int;
+alter table public.online_games add column if not exists white_delta   int;   -- rating change, set when it ends
+alter table public.online_games add column if not exists black_delta   int;
+alter table public.online_games add column if not exists rematch_offer text check (rematch_offer in ('w', 'b'));
+alter table public.online_games add column if not exists rematch_id    uuid;  -- the follow-up game once both agree
+
 alter table public.online_games enable row level security;
 
 drop policy if exists "online: players read" on public.online_games;
@@ -187,6 +200,22 @@ create or replace function public._my_name()
 returns text language sql stable security definer set search_path = '' as $$
   select coalesce((select display_name from public.profiles where id = auth.uid()), 'ผู้เล่น')
 $$;
+
+create or replace function public._rating_of(uid uuid)
+returns int language sql stable security definer set search_path = '' as $$
+  select coalesce((select rating from public.profiles where id = uid), 1200)
+$$;
+
+create or replace function public._new_code()
+returns text language plpgsql volatile security definer set search_path = '' as $$
+declare c text;
+begin
+  loop
+    c := upper(substr(translate(md5(random()::text || clock_timestamp()::text), '01', ''), 1, 6));
+    exit when char_length(c) = 6 and not exists (select 1 from public.online_games where code = c);
+  end loop;
+  return c;
+end $$;
 
 create or replace function public._color_of(g public.online_games, uid uuid)
 returns text language sql immutable as $$
@@ -218,15 +247,13 @@ begin
   -- one waiting room per player
   update public.online_games set status = 'aborted', updated_at = now()
    where created_by = uid and status = 'waiting';
-  loop
-    c := upper(substr(translate(md5(random()::text || clock_timestamp()::text), '01', ''), 1, 6));
-    exit when char_length(c) = 6 and not exists (select 1 from public.online_games where code = c);
-  end loop;
+  c := public._new_code();
   insert into public.online_games (code, is_private, created_by, white, black, white_name, black_name,
-                                   base_sec, inc_sec, clock_w, clock_b)
+                                   white_rating, black_rating, base_sec, inc_sec, clock_w, clock_b)
   values (c, p_private, uid,
           case when me_w then uid end, case when me_w then null else uid end,
           case when me_w then public._my_name() end, case when me_w then null else public._my_name() end,
+          case when me_w then public._rating_of(uid) end, case when me_w then null else public._rating_of(uid) end,
           p_base, p_inc, p_base, p_base)
   returning * into g;
   return g;
@@ -241,6 +268,8 @@ begin
          black      = case when white is null then black else coalesce(black, uid) end,
          white_name = coalesce(white_name, public._my_name()),
          black_name = case when white is null then black_name else coalesce(black_name, public._my_name()) end,
+         white_rating = coalesce(white_rating, public._rating_of(uid)),
+         black_rating = case when white is null then black_rating else coalesce(black_rating, public._rating_of(uid)) end,
          status = 'active', turn_started_at = now(), updated_at = now()
    where id = gid
   returning * into g;
@@ -249,13 +278,14 @@ end $$;
 
 create or replace function public.quick_match(p_base int, p_inc int)
 returns public.online_games language plpgsql security definer set search_path = '' as $$
-declare uid uuid := auth.uid(); g public.online_games;
+declare uid uuid := auth.uid(); g public.online_games; r int := public._rating_of(auth.uid());
 begin
   if uid is null then raise exception 'not signed in'; end if;
+  -- closest rating first, then whoever has waited longest
   select * into g from public.online_games
    where status = 'waiting' and not is_private and base_sec = p_base and inc_sec = p_inc
      and created_by <> uid and created_at > now() - interval '30 minutes'
-   order by created_at
+   order by abs(coalesce(white_rating, black_rating, 1200) - r) / 100, created_at
    limit 1
    for update skip locked;
   if found then
@@ -399,15 +429,50 @@ begin
   return public._finish(p_id, p_winner, p_reason);
 end $$;
 
+-- Elo update when an online game ends. A game counts once both sides have moved.
+-- K = 40 for a player's first 30 rated games, then 20. The change is stored on the game row.
+create or replace function public._online_game_rate()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare
+  rw int; rb int; nw int; nb int; ew numeric; sw numeric; kw int; kb int;
+begin
+  if new.status = 'finished' and old.status is distinct from 'finished'
+     and new.white is not null and new.black is not null and new.white <> new.black
+     and jsonb_array_length(new.moves) >= 2 then
+    select rating, rated_games into rw, nw from public.profiles where id = new.white for update;
+    select rating, rated_games into rb, nb from public.profiles where id = new.black for update;
+    rw := coalesce(rw, 1200); rb := coalesce(rb, 1200);
+    kw := case when coalesce(nw, 0) < 30 then 40 else 20 end;
+    kb := case when coalesce(nb, 0) < 30 then 40 else 20 end;
+    ew := 1 / (1 + power(10::numeric, (rb - rw) / 400.0));
+    sw := case new.winner when 'w' then 1 when 'b' then 0 else 0.5 end;
+    new.white_delta := round(kw * (sw - ew));
+    new.black_delta := round(kb * ((1 - sw) - (1 - ew)));
+    update public.profiles set rating = greatest(100, rating + new.white_delta), rated_games = rated_games + 1
+     where id = new.white;
+    update public.profiles set rating = greatest(100, rating + new.black_delta), rated_games = rated_games + 1
+     where id = new.black;
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists online_game_rate on public.online_games;
+create trigger online_game_rate
+  before update on public.online_games
+  for each row execute function public._online_game_rate();
+
 -- write both players' history rows when an online game ends
 create or replace function public._online_game_finished()
 returns trigger language plpgsql security definer set search_path = '' as $$
 begin
   if new.status = 'finished' and old.status is distinct from 'finished' then
-    insert into public.games (user_id, mode, human, tc, winner, reason, line, clock, opponent_name, online_id)
+    insert into public.games (user_id, mode, human, tc, winner, reason, line, clock, opponent_name, online_id,
+                              rating_after, rating_delta)
     select x.uid, 'online', x.col, new.base_sec || '+' || new.inc_sec, new.winner, new.reason, new.moves,
-           jsonb_build_object('w', new.clock_w, 'b', new.clock_b), x.opp, new.id
-      from (values (new.white, 'w', new.black_name), (new.black, 'b', new.white_name)) as x (uid, col, opp)
+           jsonb_build_object('w', new.clock_w, 'b', new.clock_b), x.opp, new.id,
+           case when x.delta is not null then (select rating from public.profiles where id = x.uid) end, x.delta
+      from (values (new.white, 'w', new.black_name, new.white_delta),
+                   (new.black, 'b', new.white_name, new.black_delta)) as x (uid, col, opp, delta)
      where x.uid is not null;
   end if;
   return new;
@@ -418,6 +483,43 @@ create trigger online_game_finished
   after update on public.online_games
   for each row execute function public._online_game_finished();
 
+-- Rematch: each player asks once the game is over; when both have asked, a new game starts
+-- straight away with colours swapped, and the old row points to it.
+create or replace function public.offer_rematch(p_id uuid)
+returns public.online_games language plpgsql security definer set search_path = '' as $$
+declare g public.online_games; me text; nid uuid;
+begin
+  select * into g from public.online_games where id = p_id for update;
+  me := public._color_of(g, auth.uid());
+  if me is null then raise exception 'not a player'; end if;
+  if g.status <> 'finished' or g.rematch_id is not null then return g; end if;
+  if g.rematch_offer is null or g.rematch_offer = me then
+    update public.online_games set rematch_offer = me, updated_at = now() where id = p_id returning * into g;
+    return g;
+  end if;
+  insert into public.online_games (code, is_private, created_by, white, black, white_name, black_name,
+                                   white_rating, black_rating, base_sec, inc_sec, clock_w, clock_b,
+                                   status, turn_started_at)
+  values (public._new_code(), true, auth.uid(), g.black, g.white, g.black_name, g.white_name,
+          public._rating_of(g.black), public._rating_of(g.white), g.base_sec, g.inc_sec, g.base_sec, g.base_sec,
+          'active', now())
+  returning id into nid;
+  update public.online_games set rematch_id = nid, rematch_offer = null, updated_at = now()
+   where id = p_id returning * into g;
+  return g;
+end $$;
+
+create or replace function public.decline_rematch(p_id uuid)
+returns public.online_games language plpgsql security definer set search_path = '' as $$
+declare g public.online_games;
+begin
+  select * into g from public.online_games where id = p_id for update;
+  if public._color_of(g, auth.uid()) is null then raise exception 'not a player'; end if;
+  if g.rematch_id is not null then return g; end if;
+  update public.online_games set rematch_offer = null, updated_at = now() where id = p_id returning * into g;
+  return g;
+end $$;
+
 -- only signed-in players may call the game functions
 do $$
 declare f text;
@@ -426,12 +528,13 @@ begin
     'create_online_game(int,int,boolean)', 'quick_match(int,int)', 'join_online_game(text)',
     'cancel_online_game(uuid)', 'make_online_move(uuid,int,int,int)', 'claim_online_timeout(uuid)',
     'resign_online_game(uuid)', 'offer_online_draw(uuid)', 'answer_online_draw(uuid,boolean)',
-    'report_online_result(uuid,text,text)']
+    'report_online_result(uuid,text,text)', 'offer_rematch(uuid)', 'decline_rematch(uuid)']
   loop
     execute format('revoke execute on function public.%s from public, anon', f);
     execute format('grant execute on function public.%s to authenticated', f);
   end loop;
-  foreach f in array array['_my_name()', '_finish(uuid,text,text)', '_join(uuid)', '_online_game_finished()']
+  foreach f in array array['_my_name()', '_finish(uuid,text,text)', '_join(uuid)', '_online_game_finished()',
+                           '_online_game_rate()', '_rating_of(uuid)', '_new_code()']
   loop
     execute format('revoke execute on function public.%s from public, anon, authenticated', f);
   end loop;
